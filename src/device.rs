@@ -20,7 +20,7 @@ pub async fn device_task(candidate: CandidateDevice, token: CancellationToken) {
     log::info!("Running device task for {:?}", candidate);
 
     // Wrap in a closure so we can use `?` operator
-    let device = async || -> Result<Device, MirajazzError> {
+    let init = async || -> Result<Device, MirajazzError> {
         let device = connect(&candidate).await?;
 
         device.set_brightness(50).await?;
@@ -28,18 +28,34 @@ pub async fn device_task(candidate: CandidateDevice, token: CancellationToken) {
         device.flush().await?;
 
         Ok(device)
-    }()
-    .await;
+    };
 
-    let device: Device = match device {
-        Ok(device) => device,
-        Err(err) => {
+    // Bound the whole init (connect + brightness + clear + flush) with a timeout so a
+    // broken/flaky device can never hang the device task (and thus recovery) forever.
+    // On timeout we treat it as fatal and trigger a rescan so we retry cleanly.
+    let device = match tokio::time::timeout(std::time::Duration::from_secs(8), init()).await {
+        Ok(Ok(device)) => device,
+        Ok(Err(err)) => {
             handle_error(&candidate.id, err).await;
 
             log::error!(
                 "Had error during device init, finishing device task: {:?}",
                 candidate
             );
+
+            return;
+        }
+        Err(_) => {
+            log::error!(
+                "Timed out initializing device {}, finishing device task: {:?}",
+                candidate.id,
+                candidate
+            );
+
+            crate::watcher::NEEDS_RESCAN.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(outbound) = OUTBOUND_EVENT_MANAGER.lock().await.as_mut() {
+                outbound.deregister_device(candidate.id.clone()).await.ok();
+            }
 
             return;
         }
