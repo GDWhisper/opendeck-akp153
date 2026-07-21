@@ -107,6 +107,12 @@ pub async fn handle_error(id: &String, err: MirajazzError) -> bool {
     log::info!("Removing device {} from the list", id);
     DEVICES.write().await.remove(id);
 
+    // Ask the watcher to re-scan and respawn the device task so it can recover from
+    // transient/fatal HID errors (e.g. 0x8007001F ERROR_GEN_FAILURE) that happen while
+    // the device is still enumerated by the OS. Without this, the device task simply
+    // ends and never restarts (no USB reconnect event fires), leaving the device frozen.
+    crate::watcher::NEEDS_RESCAN.store(true, std::sync::atomic::Ordering::SeqCst);
+
     log::info!("Finished clean-up for {}", id);
 
     false

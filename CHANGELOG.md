@@ -1,5 +1,11 @@
 ﻿# Changelog
 
+## [Unreleased]
+
+### 🐛 Bug Fixes
+
+- *(device)* Auto-recover from fatal HID errors that occur while the device stays enumerated (e.g. `0x8007001F` ERROR_GEN_FAILURE under sustained high-frequency image writes such as a clock action). Previously `handle_error` ended the device task permanently because no USB reconnect event fires in this case, freezing the device. `handle_error` now sets a `NEEDS_RESCAN` flag that the watcher polls (~1s) to re-scan and respawn the device task, which naturally throttles retries and lets the device self-heal.
+
 ## [0.11.0] - 2026-06-13
 
 ### 🚀 Features

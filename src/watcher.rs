@@ -17,6 +17,13 @@ use crate::{
 /// Set by `systemDidWakeUp` event handler in main.rs to trigger device rediscovery.
 pub static WOKE_UP: AtomicBool = AtomicBool::new(false);
 
+/// Set by `handle_error` when a device task dies from a fatal (non-disconnect) HID error.
+/// The watcher polls this flag and, when set, re-scans and respawns device tasks so the
+/// device recovers automatically. This handles the case where the device errors out
+/// (e.g. `0x8007001F` ERROR_GEN_FAILURE) while still enumerated by the OS, i.e. without
+/// any USB disconnect/reconnect event that would otherwise trigger recovery.
+pub static NEEDS_RESCAN: AtomicBool = AtomicBool::new(false);
+
 fn get_device_id(dev: &HidDeviceInfo) -> Option<String> {
     let kind = Kind::from_vid_pid(dev.vendor_id, dev.product_id)?;
 
@@ -122,6 +129,10 @@ pub async fn watcher_task(token: CancellationToken) -> Result<(), MirajazzError>
                 _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
                     if WOKE_UP.swap(false, Ordering::SeqCst) {
                         log::info!("System wake via systemDidWakeUp, restarting device discovery");
+                        continue 'outer;
+                    }
+                    if NEEDS_RESCAN.swap(false, Ordering::SeqCst) {
+                        log::info!("Device error triggered rescan, restarting device discovery");
                         continue 'outer;
                     }
                     continue;
