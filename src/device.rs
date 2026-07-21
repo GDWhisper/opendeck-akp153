@@ -94,7 +94,12 @@ pub async fn device_task(candidate: CandidateDevice, token: CancellationToken) {
 
     log::info!("Shutting down device {:?}", candidate);
 
-    if let Some(device) = DEVICES.read().await.get(&candidate.id) {
+    // Take ownership out of DEVICES and shut the handle down explicitly. This
+    // guarantees the HID handle is released on every exit path — including when
+    // handle_error already deregistered the device — instead of relying on Drop,
+    // which may not close the handle promptly. A leaked handle wedges the device
+    // so that subsequent `Device::connect()` blocks and every reconnect times out.
+    if let Some(device) = DEVICES.write().await.remove(&candidate.id) {
         device.shutdown().await.ok();
     }
 
@@ -121,7 +126,12 @@ pub async fn handle_error(id: &String, err: MirajazzError) -> bool {
     }
 
     log::info!("Removing device {} from the list", id);
-    DEVICES.write().await.remove(id);
+
+    // Note: we deliberately do NOT remove the device from `DEVICES` here. The owning
+    // device_task shuts the HID handle down explicitly on exit (see device_task cleanup),
+    // which guarantees the handle is released even on the error path. Removing here would
+    // drop the Device and rely on Drop to close the handle, which can leak a wedged handle.
+    // We still ask the watcher to re-scan so the device can recover.
 
     // Ask the watcher to re-scan and respawn the device task so it can recover from
     // transient/fatal HID errors (e.g. 0x8007001F ERROR_GEN_FAILURE) that happen while
